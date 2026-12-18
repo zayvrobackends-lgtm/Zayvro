@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZAYVRO Admin</title>
+<style>
+body{background:#000;color:#e9e3d6;font:16px/1.5 Arial,sans-serif;max-width:600px;margin:auto;padding:16px}
+h2{border-bottom:2px solid #8e0b13;margin-top:32px}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin-top:8px;font:inherit}
+button{background:#8e0b13;color:#fff;border:0}
+.row{border-bottom:1px solid #333;padding:10px 0;white-space:pre-line}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.card{background:#171413;padding:12px}.card small{display:block;opacity:.7}.card b{font-size:1.15rem}
+svg{width:100%;background:#0d0b0a}
+[hidden]{display:none}
+</style></head><body>
+<h1>ZAYVRO Admin</h1>
+<p id="msg" role="status"></p>
+<form id="login">
+<input name="email" type="email" placeholder="Email" required>
+<input name="password" type="password" placeholder="Password (8+ characters)" minlength="8" required>
+<button value="in">Log in</button>
+<button value="up">Create my login</button>
+</form>
+<main id="panel" hidden>
+<h2>Sales</h2>
+<div class="cards" id="cards"></div>
+<p>Last 14 days</p><div id="chart"></div>
+<p><small>Paystack fees are estimates (1.5% + ₦100 over ₦2,500, capped at ₦2,000). Your Paystack dashboard is the final word.</small></p>
+<button id="csv">Download last 7 days report (CSV)</button>
+<h2>Sold by item</h2><div id="units"></div>
+<h2>Add product</h2>
+<form id="add">
+<input name="name" placeholder="Product name" required>
+<input name="price" type="number" min="1" placeholder="Price in naira" required>
+<input name="sale" type="number" min="1" placeholder="Discount price in naira (optional)">
+<input name="sizes" placeholder="Sizes" value="M, L, XL, XXL" required>
+<input name="colors" placeholder="Colours (optional): Black, Bone, Red">
+<input name="photo" type="file" accept="image/*" required>
+<button>Publish product</button>
+</form>
+<h2>Products</h2><div id="products"></div>
+<h2>Orders</h2><div id="orders"></div>
+<div id="owner" hidden>
+<h2>Admins</h2><div id="admins"></div>
+<form id="invite"><input name="email" type="email" placeholder="New admin’s email" required><button>Add admin</button></form>
+<h2>Order alert email</h2>
+<form id="alert"><input name="email" type="email" required><button>Save email</button></form>
+</div>
+<button id="out">Log out</button>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const URL_ = "https://atyswuiiehnussvmdpco.supabase.co", ANON = "sb_publishable_tYGBsmxpZ7Nb_3uDj4txDA_L7JRSSB0";
+const db = supabase.createClient(URL_, ANON);
+const $ = id => document.getElementById(id);
+const say = t => { $("msg").textContent = t; scrollTo(0,0); };
+const check = ({data,error}) => { if(error){ say(error.message); throw error; } return data; };
+const naira = n => "₦" + Math.round(n).toLocaleString("en-NG");
+const when = o => new Date(o.paid_at || o.created_at);
+const day = o => when(o).toLocaleDateString("en-CA");
+const fee = o => o.total < 2500 ? 0 : Math.min(o.total*.015 + 100, 2000);
+const csvCell = v => '"' + String(v ?? "").replace(/"/g,'""') + '"';
+let week = [];
+
+function list(id, rows, text, actions = []){
+  $(id).replaceChildren(...rows.map(r => {
+    const d = document.createElement("div"); d.className = "row"; d.textContent = text(r);
+    actions.filter(a => !a.only || a.only(r)).forEach(a => {
+      const b = document.createElement("button"); b.textContent = a.label;
+      b.onclick = async () => { await a.fn(r); load(); }; d.append(b);
+    });
+    return d;
+  }));
+  if(!rows.length) $(id).textContent = "Nothing here yet.";
+}
+const line = i => `${i.name} (${i.size}${i.color ? ", " + i.color : ""}) x${i.qty}`;
+
+function stats(os){
+  const rev = os.reduce((t,o) => t + o.total, 0), fees = os.reduce((t,o) => t + fee(o), 0);
+  week = os.filter(o => Date.now() - when(o) < 6048e5);
+  const cards = [["Total sales",naira(rev)],["Paid orders",os.length],["Average order",naira(os.length ? rev/os.length : 0)],
+    ["Est. Paystack fees",naira(fees)],["Est. you receive",naira(rev-fees)],["Last 7 days",`${naira(week.reduce((t,o) => t + o.total,0))} (${week.length})`]];
+  $("cards").replaceChildren(...cards.map(([k,v]) => { const d = document.createElement("div"); d.className = "card";
+    const s = document.createElement("small"), b = document.createElement("b"); s.textContent = k; b.textContent = v; d.append(s,b); return d; }));
+
+  const days = [...Array(14)].map((_,i) => new Date(Date.now() - (13-i)*864e5).toLocaleDateString("en-CA"));
+  const by = Object.fromEntries(days.map(d => [d,0])); os.forEach(o => { if(day(o) in by) by[day(o)] += o.total; });
+  const max = Math.max(1, ...Object.values(by)), ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns,"svg");
+  svg.setAttribute("viewBox","0 0 280 120");
+  const mk = (tag, at, text) => { const e = document.createElementNS(ns,tag); for(const k in at) e.setAttribute(k,at[k]); if(text) e.textContent = text; return e; };
+  days.forEach((d,i) => { const h = by[d]/max*90;
+    const bar = mk("rect",{x:i*20+2,y:100-h,width:16,height:h,fill:"#8e0b13"});
+    bar.append(mk("title",{},`${d}: ${naira(by[d])}`)); svg.append(bar);
+    if(i%3 === 0) svg.append(mk("text",{x:i*20+2,y:114,"font-size":8,fill:"#e9e3d6"},d.slice(5))); });
+  $("chart").replaceChildren(svg);
+
+  const u = {}; os.forEach(o => o.items.forEach(i => { const k = i.name + (i.color ? " / " + i.color : "") + " / " + i.size;
+    u[k] = u[k] || {q:0,t:0}; u[k].q += i.qty; u[k].t += i.qty*i.price; }));
+  list("units", Object.entries(u).sort((a,b) => b[1].q - a[1].q), ([k,v]) => `${k}: ${v.q} sold, ${naira(v.t)}`);
+}
+
+async function load(){
+  const {data:{user}} = await db.auth.getUser();
+  $("login").hidden = !!user; $("panel").hidden = true;
+  if(!user) return;
+  const admins = check(await db.from("admins").select());
+  const me = admins.find(a => a.email === user.email.toLowerCase());
+  if(!me){ await db.auth.signOut(); $("login").hidden = false; return say("This email is not an admin."); }
+  $("panel").hidden = false; $("owner").hidden = me.role !== "owner";
+
+  const orders = check(await db.from("orders").select().neq("status","pending").order("id",{ascending:false}).limit(1000));
+  stats(orders.filter(o => ["paid","delivered"].includes(o.status)));
+  list("orders", orders.slice(0,50), o => `${o.reference}, ${when(o).toLocaleString()}\n${o.name}, ${o.phone}\n${o.email}\n${o.address}${o.note ? "\nNote: " + o.note : ""}\n${o.items.map(line).join(", ")}\n${naira(o.total)}, ${o.status}`,
+    [{label:"Mark delivered", only:o => o.status === "paid", fn:async o => check(await db.from("orders").update({status:"delivered"}).eq("id",o.id))}]);
+
+  list("products", check(await db.from("products").select().order("id",{ascending:false})),
+    p => `${p.name}, ${naira(p.price)}${p.sale_price ? " → discount " + naira(p.sale_price) : ""}${p.colors.length ? "\nColours: " + p.colors.join(", ") : ""}\nSizes: ${p.sizes.join(", ")}${p.active ? "" : " (hidden)"}`,
+    [{label:"Show / hide", fn:async p => check(await db.from("products").update({active:!p.active}).eq("id",p.id))},
+     {label:"Set discount", fn:async p => { const v = prompt("Discount price in naira (empty removes it)"); if(v === null) return;
+       const n = v.trim() ? Number(v) : null; if(n !== null && !(n > 0 && n < p.price)) return say("Discount must be below the normal price.");
+       check(await db.from("products").update({sale_price:n}).eq("id",p.id)); }}]);
+
+  const remove = {label:"Remove", only:a => a.role !== "owner", fn:async a => check(await db.from("admins").delete().eq("email",a.email))};
+  list("admins", admins, a => `${a.email} (${a.role})`, [remove]);
+  $("alert").email.value = check(await db.from("settings").select().single()).alert_email;
+}
+
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, cred = {email:f.email.value.trim(), password:f.password.value};
+  if(e.submitter.value === "up"){
+    check(await db.auth.signUp({...cred, options:{emailRedirectTo:location.href}}));
+    return say("Check your email and tap the confirm link, then log in.");
+  }
+  check(await db.auth.signInWithPassword(cred)); say(""); load();
+};
+$("add").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, file = f.photo.files[0], split = s => s.split(",").map(x => x.trim()).filter(Boolean);
+  if(f.sale.value && Number(f.sale.value) >= Number(f.price.value)) return say("Discount must be below the normal price.");
+  say("Uploading…");
+  const path = `${crypto.randomUUID()}.${file.name.split(".").pop()}`;
+  check(await db.storage.from("products").upload(path, file));
+  check(await db.from("products").insert({name:f.name.value, price:Number(f.price.value), sale_price:f.sale.value ? Number(f.sale.value) : null,
+    sizes:split(f.sizes.value), colors:split(f.colors.value), image_url:db.storage.from("products").getPublicUrl(path).data.publicUrl}));
+  f.reset(); say("Product published."); load();
+};
+$("csv").onclick = () => {
+  const rows = [["Date","Reference","Name","Phone","Items","Total","Status"], ...week.map(o => [when(o).toLocaleString(),o.reference,o.name,o.phone,o.items.map(line).join("; "),o.total,o.status])];
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(csvCell).join(",")).join("\n")],{type:"text/csv"}));
+  a.download = "zayvro-weekly-report.csv"; a.click();
+};
+$("invite").onsubmit = async e => { e.preventDefault();
+  check(await db.from("admins").insert({email:e.target.email.value.trim().toLowerCase()}));
+  e.target.reset(); say("Added. They open this page and tap Create my login."); load(); };
+$("alert").onsubmit = async e => { e.preventDefault();
+  check(await db.from("settings").update({alert_email:e.target.email.value}).eq("id",1)); say("Alert email saved."); };
+$("out").onclick = async () => { await db.auth.signOut(); say(""); load(); };
+load();
+</script></body></html>
